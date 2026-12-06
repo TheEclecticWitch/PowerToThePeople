@@ -9,10 +9,12 @@ Run locally from the project root (uses the public DEMO_KEY unless API_DATA_GOV_
   python tools/gather/gather.py --out site --max-requests 40
 
 Each run does as much as its budget allows and saves as it goes; the next run picks up where this
-one stopped. It exits with an error only if a source failed, so GitHub emails a warning.
+one stopped. It exits with an error only if a source failed, so GitHub emails a warning; a source that is
+only busy or briefly refusing gets a day's grace first (PASSING_GRACE_HOURS).
 """
 import argparse
 import datetime
+import http.client
 import os
 import sys
 import traceback
@@ -81,6 +83,20 @@ SOURCES = [
 # A month, to leave time for the Akamai known-bot review (registered 2026-10-28; see botauth.py).
 SENATE_GRACE_DAYS = 30
 
+# A source that fails for a passing reason (busy, refused or timed out: the FEC's "too many requests", a
+# one-off 403 from the Doomsday Clock's site) counts as a failure, and so as an email, only once it has kept
+# failing this long. The run's log and manifest.json still note every miss. Anything else (a page whose
+# wording changed, a bug) fails the run at once, as before.
+PASSING_GRACE_HOURS = 24
+PASSING_HTTP_CODES = (403, 408, 429, 500, 502, 503, 504)
+
+
+def is_passing(e):
+    """True for errors that usually clear by the next run: busy or refusing sites, timeouts, dropped connections."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in PASSING_HTTP_CODES
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+
 
 def senate_votes(net, store, state, today, congress, session, senate_ids, log):
     """
@@ -115,22 +131,41 @@ def main():
     state = store.read("state.json", {})
     congress = current_congress()
     today = datetime.date.today()
-    errors, lines = [], []
+    now = datetime.datetime.now(datetime.timezone.utc)
+    errors, warnings, lines = [], [], []
+    # When each source started failing for a passing reason, kept between runs; cleared when it works again.
+    failing = state.get("failingSince", {})
+    ran = set()
 
     def log(msg):
         print(msg, flush=True)
         lines.append(msg)
 
     def step(name, fn, *a):
-        """Runs one source. A spent budget stops only the fetching; a failure is recorded and skipped."""
+        """
+        Runs one source. A spent budget stops only the fetching; a failure is recorded and skipped, and a
+        passing one (is_passing) is only an error once it has lasted PASSING_GRACE_HOURS.
+        """
+        ran.add(name)
         try:
-            return fn(*a)
+            result = fn(*a)
+            failing.pop(name, None)
+            return result
         except BudgetSpent:
             log(f"{name}: request budget for this run used up; the next run continues")
             return None
         except Exception as e:
             traceback.print_exc()
-            errors.append(f"{name}: {type(e).__name__}: {e}")
+            problem = f"{name}: {type(e).__name__}: {e}"
+            if is_passing(e):
+                since = failing.setdefault(name, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+                started = datetime.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+                if now - started < datetime.timedelta(hours=PASSING_GRACE_HOURS):
+                    log(f"{name}: didn't finish this run ({type(e).__name__}: {e}); the next run tries again")
+                    warnings.append(problem)
+                    return None
+                problem += f" (failing since {since})"
+            errors.append(problem)
             return None
 
     # Newest session first, and the Senate (a separate site) before the House, so no one source can
@@ -170,6 +205,10 @@ def main():
     step("Contact pages", contacts.gather, net, store, state, log)
     step("State officials", states.gather, net, store, state, log)
 
+    # Sources that didn't run this time (a new Congress renames them) drop out of the list.
+    state["failingSince"] = {k: v for k, v in failing.items() if k in ran}
+    if not state["failingSince"]:
+        del state["failingSince"]
     store.write("state.json", state)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     store.write("manifest.json", {
@@ -187,7 +226,7 @@ def main():
             "Records are copied from the sources as published. House 'Aye'/'No' votes are stored as "
             "'Yea'/'Nay', the Senate's words for the same votes; nothing else is changed.",
         ],
-        "lastRun": {"log": lines, "errors": errors,
+        "lastRun": {"log": lines, "errors": errors, "passingProblems": warnings,
                     "congressRequests": net.congress_requests, "fecRequests": net.fec_requests,
                     "otherRequests": net.other_requests,
                     "network": net.stats()},
@@ -195,6 +234,8 @@ def main():
     print(f"Done: {net.congress_requests} Congress.gov requests, {net.other_requests} other, "
           f"{store.written} files written, {len(errors)} errors")
     print(f"Network: {net.stats()}")
+    for w in warnings:
+        print("PASSING (not counted as a failure yet)", w)
     for e in errors:
         print("ERROR", e)
     sys.exit(1 if errors else 0)

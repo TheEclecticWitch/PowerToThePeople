@@ -5,7 +5,7 @@ at its last report. Copied as reported; the FEC is the source of record.
 
   finance/{congress}.json   {"members": {bioguide: {...}}}
 
-Members are refreshed oldest first, up to the run's FEC budget, so each is checked about weekly.
+Members are refreshed oldest first, up to PER_RUN a run (and the run's FEC budget), so each is checked about weekly.
 """
 import datetime
 import json
@@ -15,6 +15,10 @@ from net import BudgetSpent
 
 LEGISLATORS = "https://unitedstates.github.io/congress-legislators/legislators-current.json"
 STALE_DAYS = 7
+# Members refreshed per run at most. All 539 used to fall due on the same day each week and went out in one
+# burst the FEC refused (HTTP 429); a share per run spreads the checks over the week. At about two runs a
+# day, everyone is still checked within three days of falling due.
+PER_RUN = 100
 
 
 def _candidate_id(person):
@@ -79,7 +83,7 @@ def gather(net, store, congress, log):
     due = sorted((b for b in current if age(b) >= STALE_DAYS), key=age, reverse=True)
     done = 0
     try:
-        for bioguide in due:
+        for bioguide in due[:PER_RUN]:
             fec_id = _candidate_id(current[bioguide])
             totals = _totals(net, fec_id) if fec_id else None
             found = totals or ({"fecId": fec_id} if fec_id else {})

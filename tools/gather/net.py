@@ -18,6 +18,11 @@ CONGRESS_API = "https://api.congress.gov/v3"
 FEC_API = "https://api.open.fec.gov/v1"
 # The FEC shares the api.data.gov key but counts its own calls (1,000 an hour); a run uses a few hundred.
 MAX_FEC_REQUESTS = 300
+# The FEC also turns away bursts (HTTP 429) well under that hourly count: 100-300 calls in a row drew dozens
+# of refusals each week, and twice a failed run (2026-11-21, 2026-12-05). Calls are spaced this far apart.
+FEC_GAP_SECONDS = 1.5
+# The longest a "Retry-After" from a busy source is honoured, so one answer can't stall the whole run.
+MAX_RETRY_AFTER_SECONDS = 120
 
 
 class BudgetSpent(Exception):
@@ -31,6 +36,7 @@ class Net:
         self.deadline = time.monotonic() + max_minutes * 60
         self.congress_requests = 0
         self.fec_requests = 0
+        self.last_fec = 0.0
         self.other_requests = 0
         # How the sources behaved this run, published in manifest.json so slowdowns can be traced.
         self.seconds = {"congress": 0.0, "fec": 0.0, "other": 0.0}
@@ -72,8 +78,14 @@ class Net:
         if self.fec_requests >= MAX_FEC_REQUESTS:
             raise BudgetSpent()
         self.fec_requests += 1
+        wait = self.last_fec + FEC_GAP_SECONDS - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
         url = f"{FEC_API}{path}?{urllib.parse.urlencode(params)}"
-        return json.loads(self._get(url, {"X-Api-Key": self.key}, "fec"))
+        try:
+            return json.loads(self._get(url, {"X-Api-Key": self.key}, "fec"))
+        finally:
+            self.last_fec = time.monotonic()
 
     def regulations(self, url):
         """GET a Regulations.gov API URL with the api.data.gov key (in a header, so it stays out of logs)."""
@@ -110,6 +122,10 @@ class Net:
                     # 404 is a real answer (not published yet); only busy/server errors are worth retrying.
                     if e.code not in (429, 500, 502, 503, 504) or attempt == 4:
                         raise
+                    # A busy source may say how long to wait; waiting less only earns another refusal.
+                    after = (e.headers.get("Retry-After") or "").strip() if e.headers else ""
+                    if after.isdigit():
+                        delay = max(delay, min(int(after), MAX_RETRY_AFTER_SECONDS))
                 # A dropped connection mid-body (IncompleteRead, RemoteDisconnected) is as passing as a timeout.
                 except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
                     reason = type(e).__name__
@@ -118,7 +134,7 @@ class Net:
                 self.retries[reason] = self.retries.get(reason, 0) + 1
                 print(f"  retrying after {reason}: {url.split('?')[0]}", flush=True)
                 time.sleep(delay)
-                delay *= 2
+                delay = min(delay * 2, MAX_RETRY_AFTER_SECONDS)
         finally:
             took = time.monotonic() - start
             self.seconds[kind] += took
