@@ -18,7 +18,11 @@ plugins {
 kotlin {
     android {
         namespace = "com.theeclecticwitch.powertothepeople.shared"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 26
 
         // Off by default in this plugin; without it the bundled Constitution and fonts never

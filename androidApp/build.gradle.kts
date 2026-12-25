@@ -8,9 +8,11 @@ plugins {
 
 android {
     namespace = "com.theeclecticwitch.powertothepeople"
-    // Compose Multiplatform 1.12 pulls androidx.compose 1.12, which needs 37.
+    // Compose Multiplatform 1.13 pulls androidx.compose 1.13, which needs 37.1.
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {

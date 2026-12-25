@@ -4,8 +4,8 @@ agp = "9.5.3"
 # Held at the Kotlin that Compose Multiplatform 1.12.0's iOS klibs were built with.
 # Kotlin/Native refuses a klib from a newer compiler, and Android never notices - so a
 # mismatch only shows up on the first Mac build. Bump the two together or not at all.
-kotlin = "2.3.20"
-composeMultiplatform = "1.12.0"
+kotlin = "2.5.0"
+composeMultiplatform = "1.13.0"
 # Compose Multiplatform's material3 keeps its own version line, well behind the core one.
 composeMpMaterial3 = "1.9.0"
 # Frozen upstream at 1.7.3; still the simplest way to get the core icon set on every platform.
